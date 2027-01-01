@@ -100,13 +100,12 @@ const Room = () => {
       const isPlayerStillInRoom = players.some(p => p.id === currentPlayerId);
       
       if (!isPlayerStillInRoom) {
-        // Player was removed from the room
-        console.log("Player was removed from room, redirecting to join page");
-        toast.error("Você foi removido da sala");
-        
-        // Clear localStorage
-        localStorage.removeItem("playerId");
-        localStorage.removeItem("roomId");
+        // Só avisa quem estava nesta sala; quem abriu o link vindo de outra apenas entra
+        if (localStorage.getItem("roomId") === room.id) {
+          toast.error("Você foi removido da sala");
+          localStorage.removeItem("playerId");
+          localStorage.removeItem("roomId");
+        }
         
         // Redirect to join page with code
         navigate(`/?code=${code}`);

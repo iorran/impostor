@@ -1,4 +1,5 @@
 import { useState, useCallback } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 
@@ -14,6 +15,7 @@ const generateRoomCode = (): string => {
 
 export const useRoom = () => {
   const [isLoading, setIsLoading] = useState(false);
+  const queryClient = useQueryClient();
 
   const createRoom = useCallback(async (playerName: string) => {
     setIsLoading(true);
@@ -118,6 +120,10 @@ export const useRoom = () => {
       if (playerError) throw playerError;
       if (!playerData) throw new Error("Failed to create player");
 
+      // Descarta a lista carregada antes da entrada: sem este jogador nela,
+      // a tela da sala o trataria como removido
+      queryClient.removeQueries({ queryKey: ["players", roomData.id] });
+
       // Store in localStorage
       localStorage.setItem("playerName", playerName.trim());
       localStorage.setItem("playerId", playerData.id);
@@ -135,7 +141,7 @@ export const useRoom = () => {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [queryClient]);
 
   return {
     createRoom,
