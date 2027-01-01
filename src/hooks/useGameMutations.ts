@@ -2,13 +2,30 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import type { WordCategory } from "@/hooks/useGame";
+import { addToWordHistory, pickWordPair } from "@/lib/wordHistory";
 
-interface WordPair {
-  id: string;
-  crewmate_word: string;
-  impostor_word: string;
-  category: string;
-}
+// Sorteia o par de palavras da rodada, evitando as que já saíram na sala e neste aparelho
+const selectWordPair = async (roomId: string, category: WordCategory) => {
+  const { data: allWordPairs, error: wordPairsError } = await supabase
+    .from('word_pairs')
+    .select('id, crewmate_word, impostor_word, category');
+
+  if (wordPairsError || !allWordPairs || allWordPairs.length === 0) {
+    throw new Error("Erro ao buscar palavras do banco de dados");
+  }
+
+  const { data: wordHistory } = await supabase
+    .from('room_word_history')
+    .select('word_pair_id')
+    .eq('room_id', roomId)
+    .order('round_number', { ascending: true });
+
+  return pickWordPair(
+    allWordPairs,
+    category,
+    wordHistory?.map(h => h.word_pair_id) || []
+  );
+};
 
 const shuffleArray = <T,>(array: T[]): T[] => {
   const shuffled = [...array];
@@ -68,50 +85,8 @@ export const useGameMutations = () => {
         );
       }
 
-      // Generate words from database, avoiding duplicates from last 30 rounds
       const category = (roomData.word_category as WordCategory) || 'all';
-      
-      // Get word pairs from database
-      let wordPairsQuery = supabase
-        .from('word_pairs')
-        .select('id, crewmate_word, impostor_word, category');
-      
-      // Filter by category if not 'all'
-      if (category !== 'all') {
-        wordPairsQuery = wordPairsQuery.eq('category', category);
-      }
-      
-      const { data: allWordPairs, error: wordPairsError } = await wordPairsQuery;
-      
-      if (wordPairsError || !allWordPairs || allWordPairs.length === 0) {
-        throw new Error("Erro ao buscar palavras do banco de dados");
-      }
-      
-      // Get history of used word pairs for this room (last 30 rounds)
-      const { data: wordHistory } = await supabase
-        .from('room_word_history')
-        .select('word_pair_id')
-        .eq('room_id', roomId)
-        .order('round_number', { ascending: false })
-        .limit(30);
-      
-      const usedWordPairIds = new Set(
-        wordHistory?.map(h => h.word_pair_id) || []
-      );
-      
-      // Filter out used word pairs
-      const availableWordPairs = allWordPairs.filter(
-        wp => !usedWordPairIds.has(wp.id)
-      );
-      
-      // If no available pairs (all have been used), use all pairs
-      const wordPairsToChooseFrom = availableWordPairs.length > 0 
-        ? availableWordPairs 
-        : allWordPairs;
-      
-      // Randomly select a word pair
-      const randomIndex = Math.floor(Math.random() * wordPairsToChooseFrom.length);
-      const selectedWordPair = wordPairsToChooseFrom[randomIndex];
+      const selectedWordPair = await selectWordPair(roomId, category);
       
       const crewmateWord = selectedWordPair.crewmate_word;
       const impostorWord = selectedWordPair.impostor_word;
@@ -202,8 +177,7 @@ export const useGameMutations = () => {
           word_pair_id: wordPairId,
         });
 
-      // Cleanup old history entries (keep only last 30 rounds)
-      await supabase.rpc('cleanup_old_word_history');
+      addToWordHistory(selectedWordPair);
 
       return { success: true, roundNumber: newRoundNumber };
     },
@@ -261,50 +235,8 @@ export const useGameMutations = () => {
         numImpostors = playersData.length - 1;
       }
 
-      // Generate new words from database, avoiding duplicates from last 30 rounds
       const category = (roomData.word_category as WordCategory) || 'all';
-      
-      // Get word pairs from database
-      let wordPairsQuery = supabase
-        .from('word_pairs')
-        .select('id, crewmate_word, impostor_word, category');
-      
-      // Filter by category if not 'all'
-      if (category !== 'all') {
-        wordPairsQuery = wordPairsQuery.eq('category', category);
-      }
-      
-      const { data: allWordPairs, error: wordPairsError } = await wordPairsQuery;
-      
-      if (wordPairsError || !allWordPairs || allWordPairs.length === 0) {
-        throw new Error("Erro ao buscar palavras do banco de dados");
-      }
-      
-      // Get history of used word pairs for this room (last 30 rounds)
-      const { data: wordHistory } = await supabase
-        .from('room_word_history')
-        .select('word_pair_id')
-        .eq('room_id', roomId)
-        .order('round_number', { ascending: false })
-        .limit(30);
-      
-      const usedWordPairIds = new Set(
-        wordHistory?.map(h => h.word_pair_id) || []
-      );
-      
-      // Filter out used word pairs
-      const availableWordPairs = allWordPairs.filter(
-        wp => !usedWordPairIds.has(wp.id)
-      );
-      
-      // If no available pairs (all have been used), use all pairs
-      const wordPairsToChooseFrom = availableWordPairs.length > 0 
-        ? availableWordPairs 
-        : allWordPairs;
-      
-      // Randomly select a word pair
-      const randomIndex = Math.floor(Math.random() * wordPairsToChooseFrom.length);
-      const selectedWordPair = wordPairsToChooseFrom[randomIndex];
+      const selectedWordPair = await selectWordPair(roomId, category);
       
       const crewmateWord = selectedWordPair.crewmate_word;
       const impostorWord = selectedWordPair.impostor_word;
@@ -398,8 +330,7 @@ export const useGameMutations = () => {
           word_pair_id: wordPairId,
         });
 
-      // Cleanup old history entries (keep only last 30 rounds)
-      await supabase.rpc('cleanup_old_word_history');
+      addToWordHistory(selectedWordPair);
 
       return { success: true, roundNumber: newRoundNumber };
     },
