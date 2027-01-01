@@ -198,9 +198,13 @@ export const useGameMutations = () => {
     mutationFn: async ({
       roomId,
       hostPlayerId,
+      numImpostors: requestedImpostors,
+      gameMode,
     }: {
       roomId: string;
       hostPlayerId: string;
+      numImpostors: number;
+      gameMode: "normal" | "anonymous";
     }) => {
       // Get room
       const { data: roomData, error: roomError } = await supabase
@@ -228,8 +232,7 @@ export const useGameMutations = () => {
         throw new Error("Not enough players. Need at least 3 players");
       }
 
-      // Use the number of impostors from the room
-      let numImpostors = roomData.num_impostors || 1;
+      let numImpostors = requestedImpostors;
       if (numImpostors < 1) numImpostors = 1;
       if (numImpostors >= playersData.length) {
         numImpostors = playersData.length - 1;
@@ -314,6 +317,8 @@ export const useGameMutations = () => {
           round_number: newRoundNumber,
           word: crewmateWord,
           impostor_word: impostorWord,
+          num_impostors: numImpostors,
+          game_mode: gameMode,
           starting_player_id: startingPlayer.id,
           current_player_id: startingPlayer.id,
         })

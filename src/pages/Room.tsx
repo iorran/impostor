@@ -1,10 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { RoundSettings } from "@/components/RoundSettings";
 import { PlayerCard } from "@/components/PlayerCard";
 import { WordReveal } from "@/components/WordReveal";
 import { Copy, LogOut, Play, RotateCcw, Users, Loader2, Star, MessageCircle, ArrowRight, X } from "lucide-react";
@@ -33,6 +32,8 @@ interface Room {
   current_player_id: string | null;
   word_category: WordCategory | null;
 }
+
+type RoundChanges = Partial<Pick<Room, "num_impostors" | "game_mode">>;
 
 interface Player {
   id: string;
@@ -67,7 +68,12 @@ const Room = () => {
   const activePlayers = players.filter(p => !p.is_host || p.id === currentPlayerId);
   const canStart = activePlayers.length >= 3;
   const maxImpostors = activePlayers.length > 0 ? Math.min(activePlayers.length - 1, Math.max(1, Math.floor(activePlayers.length / 2))) : 1;
-  const numImpostors = room?.num_impostors ?? 1;
+
+  // Ajustes feitos com a partida em andamento: só valem na próxima rodada, para não
+  // revelar papéis nem mudar a contagem de impostores da rodada atual
+  const [nextRound, setNextRound] = useState<RoundChanges>({});
+  const numImpostors = Math.min(nextRound.num_impostors ?? room?.num_impostors ?? 1, maxImpostors);
+  const gameMode = nextRound.game_mode ?? room?.game_mode ?? "normal";
   
   // Word state from query
   const myWord = playerWord?.word || null;
@@ -168,6 +174,27 @@ const Room = () => {
     window.open(whatsappUrl, '_blank');
   };
 
+  const updateRoundSettings = async (changes: RoundChanges) => {
+    if (!room?.id || !isHost) return;
+
+    if (room.status === "in_progress") {
+      setNextRound((current) => ({ ...current, ...changes }));
+      return;
+    }
+
+    // Mostra a mudança na hora, sem esperar a próxima consulta
+    await queryClient.cancelQueries({ queryKey: ["room", code] });
+    queryClient.setQueryData<Room | null>(["room", code], (current) =>
+      current ? { ...current, ...changes } : current
+    );
+    const { error } = await supabase.from("rooms").update(changes).eq("id", room.id);
+    if (error) {
+      console.error("Error updating round settings:", error);
+      toast.error("Erro ao salvar as opções");
+    }
+    queryClient.invalidateQueries({ queryKey: ["room", code] });
+  };
+
   const handleStartGame = async () => {
     if (!room?.id || !currentPlayerId || !canStart) return;
     
@@ -186,10 +213,15 @@ const Room = () => {
   const handleRestart = async () => {
     if (!room?.id || !currentPlayerId) return;
     
-    resetGame.mutate({
-      roomId: room.id,
-      hostPlayerId: currentPlayerId,
-    });
+    resetGame.mutate(
+      {
+        roomId: room.id,
+        hostPlayerId: currentPlayerId,
+        numImpostors,
+        gameMode,
+      },
+      { onSuccess: () => setNextRound({}) }
+    );
   };
 
   const handleNextPlayer = async () => {
@@ -497,82 +529,16 @@ const Room = () => {
             {/* Host Controls */}
             {isHost && (
               <div className="space-y-4 pt-4 border-t border-border">
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <label htmlFor="impostor-count" className="text-sm font-medium text-muted-foreground uppercase tracking-wider">
-                      Número de Impostores
-                    </label>
-                  </div>
-                  <Input
-                    id="impostor-count"
-                    type="number"
-                    min={1}
-                    max={maxImpostors}
-                    value={numImpostors}
-                    onChange={async (e) => {
-                      const value = parseInt(e.target.value, 10);
-                      if (!isNaN(value) && value >= 1 && value <= maxImpostors && room?.id) {
-                        await supabase
-                          .from('rooms')
-                          .update({ num_impostors: value })
-                          .eq('id', room.id);
-                        // Invalidate to refetch
-                        queryClient.invalidateQueries({ queryKey: ["room", code] });
-                      }
-                    }}
-                    disabled={!canStart || isActionLoading}
-                    className="w-full text-center"
-                  />
-                  <p className="text-xs text-center text-muted-foreground">
-                    Máximo: {maxImpostors} impostor{maxImpostors !== 1 ? 'es' : ''} ({activePlayers.length} jogador{activePlayers.length !== 1 ? 'es' : ''})
-                  </p>
-                </div>
-
-                <div className="space-y-3 pt-2 border-t border-border">
-                  <div className="flex items-center justify-between">
-                    <div className="flex flex-col gap-1">
-                      <label htmlFor="game-mode" className="text-sm font-medium text-muted-foreground uppercase tracking-wider">
-                        Modo Anônimo
-                      </label>
-                      <p className="text-xs text-muted-foreground">
-                        Esconde cores e papéis dos jogadores
-                      </p>
-                    </div>
-                    <Switch
-                      id="game-mode"
-                      checked={room?.game_mode === 'anonymous'}
-                      onCheckedChange={async (checked) => {
-                        if (!room?.id || !isHost) return;
-                        
-                        const newMode: GameMode = checked ? 'anonymous' : 'normal';
-                        console.log("Updating game mode to:", newMode);
-                        
-                        try {
-                          const { error, data } = await supabase
-                            .from('rooms')
-                            .update({ game_mode: newMode })
-                            .eq('id', room.id)
-                            .select()
-                            .single();
-                          
-                          if (error) {
-                            console.error("Error updating game mode:", error);
-                            toast.error("Erro ao atualizar modo de jogo");
-                          } else if (data) {
-                            console.log("Game mode updated successfully:", data);
-                            // Invalidate to refetch
-                            queryClient.invalidateQueries({ queryKey: ["room", code] });
-                            toast.success(`Modo ${newMode === 'anonymous' ? 'anônimo' : 'normal'} ativado`);
-                          }
-                        } catch (error) {
-                          console.error("Error updating game mode:", error);
-                          toast.error("Erro ao atualizar modo de jogo");
-                        }
-                      }}
-                      disabled={room?.status === 'in_progress'}
-                    />
-                  </div>
-                </div>
+                <RoundSettings
+                  numImpostors={numImpostors}
+                  maxImpostors={maxImpostors}
+                  isAnonymous={gameMode === "anonymous"}
+                  disabled={isActionLoading}
+                  onNumImpostorsChange={(value) => updateRoundSettings({ num_impostors: value })}
+                  onAnonymousChange={(value) =>
+                    updateRoundSettings({ game_mode: value ? "anonymous" : "normal" })
+                  }
+                />
 
                 <div className="space-y-3 pt-2 border-t border-border">
                   <div className="flex flex-col gap-2">
@@ -779,20 +745,35 @@ const Room = () => {
 
             {/* Host Controls */}
             {isHost && (
-              <Button
-                variant="destructive"
-                size="lg"
-                className="w-full"
-                onClick={handleRestart}
-                disabled={isActionLoading}
-              >
-                {isActionLoading ? (
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                ) : (
-                  <RotateCcw className="w-5 h-5" />
-                )}
-                Reiniciar Rodada
-              </Button>
+              <div className="space-y-4 pt-6 border-t border-border">
+                <h3 className="text-sm font-medium uppercase tracking-wider">
+                  Próxima rodada
+                </h3>
+                <RoundSettings
+                  numImpostors={numImpostors}
+                  maxImpostors={maxImpostors}
+                  isAnonymous={gameMode === "anonymous"}
+                  disabled={isActionLoading}
+                  onNumImpostorsChange={(value) => updateRoundSettings({ num_impostors: value })}
+                  onAnonymousChange={(value) =>
+                    updateRoundSettings({ game_mode: value ? "anonymous" : "normal" })
+                  }
+                />
+                <Button
+                  variant="destructive"
+                  size="lg"
+                  className="w-full"
+                  onClick={handleRestart}
+                  disabled={isActionLoading}
+                >
+                  {isActionLoading ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="w-5 h-5" />
+                  )}
+                  Reiniciar Rodada
+                </Button>
+              </div>
             )}
           </div>
         )}
