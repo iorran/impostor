@@ -2,29 +2,16 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import type { WordCategory } from "@/hooks/useGame";
-import { addToWordHistory, pickWordPair } from "@/lib/wordHistory";
+import { pickWordPair } from "@/lib/wordHistory";
 
-// Sorteia o par de palavras da rodada, evitando as que já saíram na sala e neste aparelho
-const selectWordPair = async (roomId: string, category: WordCategory) => {
-  const { data: allWordPairs, error: wordPairsError } = await supabase
-    .from('word_pairs')
-    .select('id, crewmate_word, impostor_word, category');
+// Sorteia o par da rodada, evitando as palavras que já saíram em qualquer sala
+const selectWordPair = async (category: WordCategory) => {
+  const { data: allWordPairs, error } = await supabase.from("word_pairs").select("*");
 
-  if (wordPairsError || !allWordPairs || allWordPairs.length === 0) {
+  if (error || !allWordPairs || allWordPairs.length === 0) {
     throw new Error("Erro ao buscar palavras do banco de dados");
   }
-
-  const { data: wordHistory } = await supabase
-    .from('room_word_history')
-    .select('word_pair_id')
-    .eq('room_id', roomId)
-    .order('round_number', { ascending: true });
-
-  return pickWordPair(
-    allWordPairs,
-    category,
-    wordHistory?.map(h => h.word_pair_id) || []
-  );
+  return pickWordPair(allWordPairs, category);
 };
 
 const shuffleArray = <T,>(array: T[]): T[] => {
@@ -86,7 +73,7 @@ export const useGameMutations = () => {
       }
 
       const category = (roomData.word_category as WordCategory) || 'all';
-      const selectedWordPair = await selectWordPair(roomId, category);
+      const selectedWordPair = await selectWordPair(category);
       
       const crewmateWord = selectedWordPair.crewmate_word;
       const impostorWord = selectedWordPair.impostor_word;
@@ -177,8 +164,6 @@ export const useGameMutations = () => {
           word_pair_id: wordPairId,
         });
 
-      addToWordHistory(selectedWordPair);
-
       return { success: true, roundNumber: newRoundNumber };
     },
     onSuccess: (_, variables) => {
@@ -239,7 +224,7 @@ export const useGameMutations = () => {
       }
 
       const category = (roomData.word_category as WordCategory) || 'all';
-      const selectedWordPair = await selectWordPair(roomId, category);
+      const selectedWordPair = await selectWordPair(category);
       
       const crewmateWord = selectedWordPair.crewmate_word;
       const impostorWord = selectedWordPair.impostor_word;
@@ -335,8 +320,6 @@ export const useGameMutations = () => {
           word_pair_id: wordPairId,
         });
 
-      addToWordHistory(selectedWordPair);
-
       return { success: true, roundNumber: newRoundNumber };
     },
     onSuccess: (_, variables) => {
@@ -352,79 +335,67 @@ export const useGameMutations = () => {
     },
   });
 
-  const nextPlayer = useMutation({
-    mutationFn: async ({
-      roomId,
-    }: {
-      roomId: string;
-    }) => {
-      // Get room
-      const { data: roomData, error: roomError } = await supabase
+  const openVoting = useMutation({
+    mutationFn: async ({ roomId }: { roomId: string }) => {
+      const { error } = await supabase
         .from("rooms")
-        .select("*")
+        .update({ round_phase: "voting" })
         .eq("id", roomId)
-        .single();
-
-      if (roomError) throw roomError;
-      if (!roomData) throw new Error("Room not found");
-
-      if (!roomData.current_player_id || !roomData.starting_player_id) {
-        throw new Error("Game not started or no starting player");
-      }
-
-      // Get all players
-      const { data: playersData, error: playersError } = await supabase
-        .from("players")
-        .select("*")
-        .eq("room_id", roomId)
-        .order("joined_at", { ascending: true });
-
-      if (playersError) throw playersError;
-      if (!playersData || playersData.length === 0) {
-        throw new Error("No players found");
-      }
-
-      // Find current player index
-      const currentPlayerIndex = playersData.findIndex(
-        (p) => p.id === roomData.current_player_id
-      );
-
-      if (currentPlayerIndex === -1) {
-        throw new Error("Current player not found");
-      }
-
-      // Get next player index (loop back to start if at end)
-      const nextPlayerIndex =
-        (currentPlayerIndex + 1) % playersData.length;
-      const nextPlayer = playersData[nextPlayerIndex];
-
-      // Update room with next player
-      const { error: updateError } = await supabase
-        .from("rooms")
-        .update({
-          current_player_id: nextPlayer.id,
-        })
-        .eq("id", roomId);
-
-      if (updateError) throw updateError;
-
-      return { success: true, nextPlayerId: nextPlayer.id };
+        .eq("round_phase", "playing");
+      if (error) throw error;
     },
-    onSuccess: (_, variables) => {
-      // Invalidate queries to refetch fresh data
-      queryClient.invalidateQueries({ queryKey: ["room"] });
-      queryClient.invalidateQueries({ queryKey: ["players", variables.roomId] });
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["room"] }),
+    onError: (error) => {
+      console.error("Error opening voting:", error);
+      toast.error("Erro ao abrir a votação");
     },
-    onError: (error: any) => {
-      console.error("Error moving to next player:", error);
-      toast.error(error.message || "Erro ao avançar jogador");
+  });
+
+  const castVote = useMutation({
+    mutationFn: async (vote: {
+      roomId: string;
+      roundNumber: number;
+      voterId: string;
+      votedIds: string[];
+    }) => {
+      const { error } = await supabase.rpc("cast_vote", {
+        p_room_id: vote.roomId,
+        p_round: vote.roundNumber,
+        p_voter_id: vote.voterId,
+        p_voted_ids: vote.votedIds,
+      });
+      if (error) throw error;
+      // Espera a lista atualizada para a tela não voltar ao formulário de voto
+      await queryClient.invalidateQueries({ queryKey: ["players", vote.roomId] });
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["room"] }),
+    onError: (error) => {
+      console.error("Error voting:", error);
+      toast.error(error.message || "Erro ao enviar o voto");
+    },
+  });
+
+  const closeVoting = useMutation({
+    mutationFn: async ({ roomId, hostPlayerId }: { roomId: string; hostPlayerId: string }) => {
+      const { error } = await supabase.rpc("close_voting", {
+        p_room_id: roomId,
+        p_host_id: hostPlayerId,
+      });
+      if (error) throw error;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["room"] }),
+    onError: (error) => {
+      console.error("Error closing voting:", error);
+      toast.error(error.message || "Erro ao encerrar a votação");
     },
   });
 
   return {
     startGame,
     resetGame,
-    nextPlayer,
+    openVoting,
+    castVote,
+    closeVoting,
   };
 };
 

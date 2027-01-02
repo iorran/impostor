@@ -5,14 +5,17 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { RoundSettings } from "@/components/RoundSettings";
 import { PlayerCard } from "@/components/PlayerCard";
+import { RoundReveal } from "@/components/RoundReveal";
+import { VotingPanel } from "@/components/VotingPanel";
 import { WordReveal } from "@/components/WordReveal";
-import { Copy, LogOut, Play, RotateCcw, Users, Loader2, Star, MessageCircle, ArrowRight, X } from "lucide-react";
+import { Copy, LogOut, Play, RotateCcw, Users, Loader2, Star, MessageCircle, Vote, X } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useGameMutations } from "@/hooks/useGameMutations";
 import { useRoomQuery } from "@/hooks/useRoomQuery";
 import { usePlayersQuery } from "@/hooks/usePlayersQuery";
 import { usePlayerWordQuery } from "@/hooks/usePlayerWordQuery";
+import { useRoundPlayerIds, useRoundResult } from "@/hooks/useRoundQuery";
 import type { WordCategory } from "@/hooks/useGame";
 
 type GameStatus = "lobby" | "in_progress";
@@ -31,6 +34,7 @@ interface Room {
   starting_player_id: string | null;
   current_player_id: string | null;
   word_category: WordCategory | null;
+  round_phase?: "playing" | "voting" | "revealed";
 }
 
 type RoundChanges = Partial<Pick<Room, "num_impostors" | "game_mode">>;
@@ -40,6 +44,8 @@ interface Player {
   name: string;
   is_host: boolean;
   joined_at?: string;
+  score?: number;
+  voted_round?: number;
 }
 
 interface PlayerWord {
@@ -60,7 +66,7 @@ const Room = () => {
   const { data: playerWord } = usePlayerWordQuery(room?.id, currentPlayerId || undefined, room?.round_number);
   
   // Game mutations
-  const { startGame, resetGame, nextPlayer } = useGameMutations();
+  const { startGame, resetGame, openVoting, castVote, closeVoting } = useGameMutations();
   
   // Derived state
   const currentPlayer = players.find(p => p.id === currentPlayerId);
@@ -75,12 +81,19 @@ const Room = () => {
   const numImpostors = Math.min(nextRound.num_impostors ?? room?.num_impostors ?? 1, maxImpostors);
   const gameMode = nextRound.game_mode ?? room?.game_mode ?? "normal";
   
+  // Fase da rodada: conversa, votação ou revelação
+  const phase = room?.round_phase ?? "playing";
+  const { data: roundPlayerIds = [] } = useRoundPlayerIds(room?.id, room?.round_number);
+  const roundPlayers = players.filter((p) => roundPlayerIds.includes(p.id));
+  const { data: roundResult } = useRoundResult(room?.id, room?.round_number, phase === "revealed");
+  const startingPlayer = players.find((p) => p.id === room?.starting_player_id);
+
   // Word state from query
   const myWord = playerWord?.word || null;
   const isImpostor = playerWord?.is_impostor || false;
   
   const isLoading = isLoadingRoom || isLoadingPlayers;
-  const isActionLoading = startGame.isPending || resetGame.isPending || nextPlayer.isPending;
+  const isActionLoading = startGame.isPending || resetGame.isPending || openVoting.isPending || closeVoting.isPending;
 
   // Handle room not found
   useEffect(() => {
@@ -224,11 +237,14 @@ const Room = () => {
     );
   };
 
-  const handleNextPlayer = async () => {
-    if (!room?.id) return;
-    
-    nextPlayer.mutate({
+  const handleVote = (votedIds: string[]) => {
+    if (!room?.id || !currentPlayerId) return;
+
+    castVote.mutate({
       roomId: room.id,
+      roundNumber: room.round_number,
+      voterId: currentPlayerId,
+      votedIds,
     });
   };
 
@@ -634,113 +650,113 @@ const Room = () => {
           </div>
         ) : (
           <div className="max-w-md mx-auto space-y-6 animate-fade-in">
-            {/* Word Reveal */}
-            {myWord && (
-              <WordReveal 
-                word={myWord} 
-                isImpostor={isImpostor} 
-                isAnonymous={room?.game_mode === 'anonymous'} 
-              />
-            )}
-
-            {/* Current Player Indicator */}
-            {room?.current_player_id && (
-              <div className="bg-primary/10 border-2 border-primary p-4 rounded-lg">
-                <div className="flex items-center justify-center gap-2">
-                  <MessageCircle className="w-5 h-5 text-primary" />
-                  <p className="text-sm">
-                    <span className="font-bold text-primary text-lg">
-                      {players.find(p => p.id === room.current_player_id)?.name || 'Jogador'}
-                    </span>
-                    {' '}está falando
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* Starting Player Indicator */}
-            {room?.starting_player_id && room.starting_player_id !== room?.current_player_id && (
-              <div className="bg-secondary border border-border p-4 rounded-lg">
-                <div className="flex items-center justify-center gap-2">
-                  <Star className="w-4 h-4 text-primary fill-primary" />
-                  <p className="text-sm text-muted-foreground">
-                    <span className="font-medium text-foreground">
-                      {players.find(p => p.id === room.starting_player_id)?.name || 'Jogador'}
-                    </span>
-                    {' '}começou esta rodada
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* Player List */}
-            <div className="space-y-2 pt-6 border-t border-border">
-              <h3 className="text-sm font-medium text-muted-foreground uppercase tracking-wider">
-                Jogadores
-              </h3>
-              <div className="grid grid-cols-2 gap-2">
-                {players.map((player) => (
-                  <div
-                    key={player.id}
-                    className={`p-3 bg-secondary border-2 text-center relative transition-all ${
-                      player.id === currentPlayerId ? "border-primary" : "border-border"
-                    } ${
-                      room?.current_player_id === player.id 
-                        ? "bg-primary/20 border-primary shadow-lg scale-105" 
-                        : ""
-                    } ${
-                      room?.starting_player_id === player.id && room?.current_player_id !== player.id
-                        ? "border-primary/50" 
-                        : ""
-                    }`}
-                  >
-                    <span className={`text-sm font-medium ${
-                      room?.current_player_id === player.id ? "text-primary" : ""
-                    }`}>
-                      {player.name}
-                    </span>
-                    {room?.current_player_id === player.id && (
-                      <MessageCircle className="w-4 h-4 text-primary absolute top-1 right-1" />
-                    )}
-                    {room?.starting_player_id === player.id && room?.current_player_id !== player.id && (
-                      <Star className="w-3 h-3 text-primary fill-primary absolute top-1 right-1" />
-                    )}
-                    {/* Remove button for host during match */}
-                    {isHost && player.id !== currentPlayerId && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => handleRemovePlayer(player.id)}
-                        className="h-6 w-6 text-destructive hover:text-destructive hover:bg-destructive/10 absolute top-1 left-1"
-                        aria-label={`Remover ${player.name}`}
-                        title="Remover jogador"
-                      >
-                        <X className="w-3 h-3" />
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Next Player Button - Only visible for current player */}
-            {room?.status === "in_progress" && 
-             room?.current_player_id && 
-             currentPlayerId === room.current_player_id && (
-              <Button
-                variant="default"
-                size="lg"
-                className="w-full"
-                onClick={handleNextPlayer}
-                disabled={isActionLoading}
-              >
-                {isActionLoading ? (
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                ) : (
-                  <ArrowRight className="w-5 h-5" />
+            {phase === "playing" && (
+              <>
+                {myWord && (
+                  <WordReveal
+                    word={myWord}
+                    isImpostor={isImpostor}
+                    isAnonymous={room.game_mode === "anonymous"}
+                  />
                 )}
-                Próximo Jogador
-              </Button>
+                {roundPlayerIds.length > 0 && currentPlayerId && !roundPlayerIds.includes(currentPlayerId) && (
+                  <p className="text-center text-muted-foreground">Você entra na próxima rodada</p>
+                )}
+                {startingPlayer && (
+                  <div className="flex items-center justify-center gap-2 p-4 bg-primary/10 border-2 border-primary">
+                    <Star className="w-5 h-5 shrink-0 text-primary fill-primary" />
+                    <p className="min-w-0 break-words">
+                      <span className="text-lg font-bold text-primary">{startingPlayer.name}</span> começa!
+                    </p>
+                  </div>
+                )}
+                {isHost && (
+                  <Button
+                    size="lg"
+                    className="w-full"
+                    onClick={() => openVoting.mutate({ roomId: room.id })}
+                    disabled={isActionLoading}
+                  >
+                    <Vote className="w-5 h-5" />
+                    Abrir votação
+                  </Button>
+                )}
+              </>
+            )}
+
+            {phase === "voting" && (
+              <>
+                <VotingPanel
+                  key={room.round_number}
+                  players={roundPlayers}
+                  currentPlayerId={currentPlayerId}
+                  numVotes={Math.max(1, Math.min(room.num_impostors, roundPlayers.length - 1))}
+                  votedCount={roundPlayers.filter((p) => p.voted_round === room.round_number).length}
+                  hasVoted={currentPlayer?.voted_round === room.round_number}
+                  isSending={castVote.isPending}
+                  onVote={handleVote}
+                />
+                {isHost && currentPlayerId && (
+                  <Button
+                    variant="outline"
+                    size="lg"
+                    className="w-full"
+                    onClick={() =>
+                      closeVoting.mutate({ roomId: room.id, hostPlayerId: currentPlayerId })
+                    }
+                    disabled={isActionLoading}
+                  >
+                    Encerrar e revelar
+                  </Button>
+                )}
+              </>
+            )}
+
+            {phase === "revealed" &&
+              (roundResult ? (
+                <RoundReveal
+                  result={roundResult}
+                  players={players}
+                  currentPlayerId={currentPlayerId}
+                  word={room.word}
+                  impostorWord={room.impostor_word}
+                />
+              ) : (
+                <Loader2 className="w-8 h-8 mx-auto animate-spin text-primary" />
+              ))}
+
+            {/* Player List: escondida na votação para não confundir com os botões de voto */}
+            {phase !== "voting" && (
+              <div className="space-y-2 pt-6 border-t border-border">
+                <h3 className="text-sm font-medium text-muted-foreground uppercase tracking-wider">
+                  Jogadores
+                </h3>
+                <div className="grid grid-cols-2 gap-2">
+                  {players.map((player) => (
+                    <div
+                      key={player.id}
+                      className={`p-3 bg-secondary border-2 text-center relative ${
+                        player.id === currentPlayerId ? "border-primary" : "border-border"
+                      }`}
+                    >
+                      <span className="text-sm font-medium">{player.name}</span>
+                      {/* Remove button for host during match */}
+                      {isHost && player.id !== currentPlayerId && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => handleRemovePlayer(player.id)}
+                          className="h-6 w-6 text-destructive hover:text-destructive hover:bg-destructive/10 absolute top-1 left-1"
+                          aria-label={`Remover ${player.name}`}
+                          title="Remover jogador"
+                        >
+                          <X className="w-3 h-3" />
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
 
             {/* Host Controls */}
@@ -760,7 +776,7 @@ const Room = () => {
                   }
                 />
                 <Button
-                  variant="destructive"
+                  variant={phase === "revealed" ? "default" : "outline"}
                   size="lg"
                   className="w-full"
                   onClick={handleRestart}
@@ -771,7 +787,7 @@ const Room = () => {
                   ) : (
                     <RotateCcw className="w-5 h-5" />
                   )}
-                  Reiniciar Rodada
+                  {phase === "revealed" ? "Nova rodada" : "Trocar palavras"}
                 </Button>
               </div>
             )}

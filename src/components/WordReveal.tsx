@@ -35,7 +35,7 @@ export function WordReveal({ word, isImpostor, isAnonymous = false }: WordReveal
       <CardContent className="p-8 text-center space-y-4">
         <div className="space-y-2">
           <p className="text-sm font-medium text-muted-foreground uppercase tracking-wider">
-            {isImpostor ? "Você é o" : "Sua palavra é"}
+            Sua palavra é
           </p>
           <h2 className={cn(
             "text-4xl font-bold font-mono",
@@ -50,7 +50,7 @@ export function WordReveal({ word, isImpostor, isAnonymous = false }: WordReveal
             "role-badge inline-block",
             isImpostor ? "role-impostor" : "role-crewmate"
           )}>
-            {isImpostor ? "IMPOSTOR" : "CREWMATE"}
+            {isImpostor ? "IMPOSTOR" : "INOCENTE"}
           </span>
         </div>
 

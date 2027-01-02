@@ -7,6 +7,8 @@ export interface Player {
   is_host: boolean;
   joined_at?: string;
   room_id?: string;
+  score?: number;
+  voted_round?: number;
 }
 
 export const usePlayersQuery = (roomId: string | undefined) => {

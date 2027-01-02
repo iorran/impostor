@@ -18,6 +18,7 @@ export interface Room {
   starting_player_id: string | null;
   current_player_id: string | null;
   word_category: WordCategory | null;
+  round_phase?: "playing" | "voting" | "revealed";
 }
 
 export const useRoomQuery = (code: string | undefined) => {
